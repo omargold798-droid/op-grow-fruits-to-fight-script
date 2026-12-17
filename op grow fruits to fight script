@@ -1,0 +1,829 @@
+-- MRRI . Grow Fruits (Luau)
+
+local Players = game:GetService("Players")
+local RS = game:GetService("RunService")
+local TS = game:GetService("TweenService")
+local UIS = game:GetService("UserInputService")
+local VU = game:GetService("VirtualUser")
+local LP = Players.LocalPlayer
+local Cam = workspace.CurrentCamera
+
+local S = {
+    fesp=false, collect=false, interact=false, autoclick=false,
+    pesp=false, speed=false, fly=false, noclip=false, ijump=false, afk=true,
+    autobuy=false, minRarity=1,
+}
+local SPEED_VAL, FLY_SPEED, RANGE = 40, 60, 14
+local saved
+
+-- ========= helpers =========
+local function hrp(p)
+    local c = (p or LP).Character
+    return c and c:FindFirstChild("HumanoidRootPart")
+end
+local function hum()
+    local c = LP.Character
+    return c and c:FindFirstChildOfClass("Humanoid")
+end
+local function findPlayer(name)
+    name = (name or ""):lower():gsub("%s+", "")
+    if name == "" then return end
+    local partial
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LP then
+            local u, d = p.Name:lower(), p.DisplayName:lower()
+            if u == name or d == name then return p end
+            if not partial and (u:sub(1, #name) == name or d:sub(1, #name) == name) then partial = p end
+        end
+    end
+    return partial
+end
+
+LP.Idled:Connect(function()
+    if S.afk then VU:CaptureController() VU:ClickButton2(Vector2.new()) end
+end)
+
+-- ==================================================
+-- =============== Fruit detection ==================
+-- ==================================================
+-- الأسماء من الـ Shell Market (الفاكهة تطلع من الشيل اللي تزرعه)
+local RARITIES = {"Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythic", "Divine", "Supreme", "Demonic"}
+local RARITY_COLOR = {
+    Common    = Color3.fromRGB(215, 215, 215),
+    Uncommon  = Color3.fromRGB(90, 230, 110),
+    Rare      = Color3.fromRGB(80, 150, 255),
+    Epic      = Color3.fromRGB(175, 95, 255),
+    Legendary = Color3.fromRGB(255, 170, 30),
+    Mythic    = Color3.fromRGB(255, 70, 110),
+    Divine    = Color3.fromRGB(255, 245, 150),
+    Supreme   = Color3.fromRGB(240, 30, 50),
+    Demonic   = Color3.fromRGB(90, 255, 230),
+}
+local SHELLS = {
+    white = "Common", sprout = "Common",
+    leaf = "Uncommon", coral = "Uncommon",
+    dew = "Rare", jade = "Rare", amber = "Rare", ruby = "Rare",
+    frost = "Epic", venom = "Epic", storm = "Epic",
+    prism = "Legendary", flame = "Legendary",
+    soul = "Mythic",
+    galaxy = "Divine",
+    divine = "Supreme", sakura = "Supreme", abyss = "Supreme",
+    demon = "Demonic",
+}
+local KEYWORDS = {"envelope"}
+local BLACKLIST = {"shell", "spawner", "shop", "npc", "dealer", "zone", "market"}
+
+local function shellKey(name)
+    local n = tostring(name or ""):lower():gsub("[^%a]", "")
+    n = n:gsub("fruit", "")
+    if SHELLS[n] then return n end
+end
+
+local registry = {}   -- inst -> true
+local cooldown = {}   -- inst -> tick
+
+local function inAnyCharacter(inst)
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p.Character and inst:IsDescendantOf(p.Character) then return true end
+    end
+    return false
+end
+
+local function nameMatches(n)
+    if shellKey(n) then return true end
+    n = n:lower()
+    for _, b in ipairs(BLACKLIST) do
+        if n:find(b, 1, true) then return false end
+    end
+    if n:find("fruit", 1, true) then return true end
+    for _, k in ipairs(KEYWORDS) do
+        if n:find(k, 1, true) then return true end
+    end
+    return false
+end
+
+local function getPart(inst)
+    if inst:IsA("BasePart") then return inst end
+    if inst:IsA("Tool") then return inst:FindFirstChild("Handle") or inst:FindFirstChildWhichIsA("BasePart", true) end
+    if inst:IsA("Model") then return inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart", true) end
+end
+
+local function ancestorRegistered(inst)
+    local p = inst.Parent
+    while p and p ~= workspace do
+        if registry[p] then return true end
+        p = p.Parent
+    end
+    return false
+end
+
+local function tryRegister(inst, force)
+    if registry[inst] or inst == workspace.Terrain then return end
+    if not (inst:IsA("Model") or inst:IsA("Tool") or inst:IsA("BasePart")) then return end
+    if inst:IsA("Model") and inst:FindFirstChildOfClass("Humanoid") then return end
+    if inAnyCharacter(inst) then return end
+    local ok = force or nameMatches(inst.Name)
+    if not ok then return end
+    if ancestorRegistered(inst) then return end
+    if not getPart(inst) then
+        -- ننتظر تحميل الأجزاء
+        task.delay(1, function()
+            if inst.Parent and not registry[inst] and getPart(inst) and not ancestorRegistered(inst) then registry[inst] = true end
+        end)
+        return
+    end
+    registry[inst] = true
+end
+
+local function promptMatches(pp)
+    local t = ((pp.ObjectText or "") .. " " .. (pp.ActionText or "")):lower()
+    return t:find("fruit", 1, true) or t:find("envelope", 1, true) or shellKey(pp.ObjectText or "")
+end
+
+workspace.DescendantAdded:Connect(function(o)
+    task.defer(function()
+        if o:IsA("ProximityPrompt") then
+            if promptMatches(o) then
+                local target = o.Parent
+                if target and target:IsA("Attachment") then target = target.Parent end
+                local m = target and (target:FindFirstAncestorOfClass("Model") or target)
+                if m and m ~= workspace then tryRegister(m, true) end
+            end
+        else
+            tryRegister(o)
+        end
+    end)
+end)
+
+local function rescan()
+    registry = {}
+    local n = 0
+    for _, o in ipairs(workspace:GetDescendants()) do
+        if o:IsA("ProximityPrompt") then
+            if promptMatches(o) then
+                local target = o.Parent
+                if target and target:IsA("Attachment") then target = target.Parent end
+                local m = target and (target:FindFirstAncestorOfClass("Model") or target)
+                if m and m ~= workspace then tryRegister(m, true) end
+            end
+        else
+            tryRegister(o)
+        end
+        n += 1
+        if n % 600 == 0 then task.wait() end
+    end
+end
+task.spawn(rescan)
+
+local function fruitKey(inst)
+    return shellKey(inst:GetAttribute("FruitName")) or shellKey(inst:GetAttribute("DisplayName"))
+        or shellKey(inst:GetAttribute("Name")) or shellKey(inst.Name)
+end
+
+local function prettyName(inst)
+    local key = fruitKey(inst)
+    if key then
+        return key:sub(1, 1):upper() .. key:sub(2) .. " Fruit [" .. SHELLS[key] .. "]"
+    end
+    local n = inst:GetAttribute("FruitName") or inst:GetAttribute("DisplayName") or inst:GetAttribute("Name") or inst.Name
+    n = tostring(n):gsub("_", " "):gsub("(%l)(%u)", "%1 %2")
+    return n
+end
+
+local function colorFor(inst)
+    local key = fruitKey(inst)
+    return key and RARITY_COLOR[SHELLS[key]] or Color3.fromRGB(120, 255, 120)
+end
+
+local function passesRarity(inst)
+    local key = fruitKey(inst)
+    if not key then return true end
+    return (table.find(RARITIES, SHELLS[key]) or 1) >= S.minRarity
+end
+
+-- ========= Fruit ESP =========
+local espObjs = {} -- inst -> {gui, label, hl}
+local espParent = (gethui and gethui()) or game:GetService("CoreGui")
+
+local function destroyEsp(inst)
+    local e = espObjs[inst]
+    if e then
+        if e.gui then e.gui:Destroy() end
+        if e.hl then e.hl:Destroy() end
+        espObjs[inst] = nil
+    end
+end
+local function clearAllEsp()
+    for inst in pairs(espObjs) do destroyEsp(inst) end
+end
+
+local function makeEsp(inst, part)
+    local isEnv = inst.Name:lower():find("envelope", 1, true) ~= nil
+    local col = isEnv and Color3.fromRGB(255, 215, 0) or colorFor(inst)
+
+    local gui = Instance.new("BillboardGui")
+    gui.Adornee = part
+    gui.AlwaysOnTop = true
+    gui.Size = UDim2.fromOffset(160, 36)
+    gui.StudsOffset = Vector3.new(0, 3, 0)
+    gui.Parent = espParent
+
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, 0, 1, 0)
+    label.BackgroundTransparency = 1
+    label.Font = Enum.Font.GothamBold
+    label.TextSize = 14
+    label.TextColor3 = col
+    label.TextStrokeTransparency = 0.2
+    label.TextStrokeColor3 = Color3.new(0, 0, 0)
+    label.Text = prettyName(inst)
+    label.Parent = gui
+
+    local hl = Instance.new("Highlight")
+    hl.Adornee = inst:IsA("BasePart") and inst or inst
+    hl.FillColor, hl.OutlineColor = col, col
+    hl.FillTransparency, hl.OutlineTransparency = 0.6, 0
+    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    hl.Parent = espParent
+
+    espObjs[inst] = {gui = gui, label = label, hl = hl, part = part}
+end
+
+task.spawn(function()
+    while true do
+        task.wait(0.25)
+        if S.fesp then
+            local r = hrp()
+            for inst in pairs(registry) do
+                if not inst.Parent or inAnyCharacter(inst) then
+                    registry[inst] = nil
+                    destroyEsp(inst)
+                else
+                    local part = getPart(inst)
+                    if part and passesRarity(inst) then
+                        local e = espObjs[inst]
+                        if not e or not e.gui.Parent or e.part ~= part then
+                            destroyEsp(inst)
+                            makeEsp(inst, part)
+                            e = espObjs[inst]
+                        end
+                        local dist = r and math.floor((r.Position - part.Position).Magnitude) or 0
+                        e.label.Text = prettyName(inst) .. "\n[" .. dist .. "m]"
+                        e.gui.Size = UDim2.fromOffset(170, 40)
+                    else
+                        destroyEsp(inst)
+                    end
+                end
+            end
+            for inst in pairs(espObjs) do
+                if not registry[inst] then destroyEsp(inst) end
+            end
+        else
+            clearAllEsp()
+        end
+    end
+end)
+
+-- ========= Nearest fruit / Auto collect =========
+local function nearestFruit(skipCooldown)
+    local r = hrp()
+    if not r then return end
+    local best, bestD
+    for inst in pairs(registry) do
+        local part = inst.Parent and getPart(inst)
+        if part and passesRarity(inst) and not (skipCooldown and cooldown[inst] and cooldown[inst] > tick()) then
+            local d = (r.Position - part.Position).Magnitude
+            if not bestD or d < bestD then best, bestD = inst, d end
+        end
+    end
+    return best, bestD
+end
+
+local function collect(inst)
+    local r, part = hrp(), getPart(inst)
+    if not (r and part) then return end
+    r.CFrame = part.CFrame * CFrame.new(0, 3, 0)
+    r.AssemblyLinearVelocity = Vector3.zero
+    task.wait(0.15)
+    for _, d in ipairs(inst:GetDescendants()) do
+        if d:IsA("ProximityPrompt") then
+            if fireproximityprompt then pcall(fireproximityprompt, d) end
+        end
+    end
+    if inst:IsA("BasePart") then
+        for _, d in ipairs(inst.Parent:GetChildren()) do
+            if d:IsA("ProximityPrompt") and fireproximityprompt then pcall(fireproximityprompt, d) end
+        end
+    end
+    if firetouchinterest then
+        pcall(function()
+            firetouchinterest(r, part, 0)
+            firetouchinterest(r, part, 1)
+        end)
+    end
+end
+
+task.spawn(function()
+    while true do
+        task.wait(0.4)
+        if S.collect then
+            local inst = nearestFruit(true)
+            if inst then
+                collect(inst)
+                cooldown[inst] = tick() + 6
+            end
+        end
+    end
+end)
+
+-- ========= Auto Interact (أي ProximityPrompt قريب) =========
+task.spawn(function()
+    while true do
+        task.wait(0.3)
+        if S.interact then
+            local r = hrp()
+            if r then
+                for _, p in ipairs(workspace:GetDescendants()) do
+                    if not S.interact then break end
+                    if p:IsA("ProximityPrompt") and p.Enabled then
+                        local par = p.Parent
+                        local pos = par and ((par:IsA("BasePart") and par.Position) or (par:IsA("Attachment") and par.WorldPosition))
+                        if pos and (pos - r.Position).Magnitude <= RANGE and fireproximityprompt then
+                            pcall(fireproximityprompt, p)
+                        end
+                    end
+                end
+            end
+        end
+    end
+end)
+
+-- ========= Auto Buy Shells (من واجهة Shell Market) =========
+local function textOf(o)
+    return (o:IsA("TextLabel") or o:IsA("TextButton")) and o.Text:lower() or nil
+end
+
+local function pressButton(btn)
+    local fired = false
+    if getconnections then
+        for _, sig in ipairs({"MouseButton1Click", "Activated", "MouseButton1Down", "MouseButton1Up"}) do
+            local ok, conns = pcall(getconnections, btn[sig])
+            if ok and conns then
+                for _, c in ipairs(conns) do
+                    pcall(function() c:Fire() end)
+                    fired = true
+                end
+            end
+        end
+    end
+    return fired
+end
+
+local function findRowButton(lbl)
+    local row = lbl.Parent
+    for _ = 1, 5 do
+        if not row or row:IsA("ScreenGui") then return end
+        local buyBtn, soldOut
+        for _, d in ipairs(row:GetDescendants()) do
+            local tx = textOf(d)
+            if tx then
+                if tx:find("out of stock", 1, true) or tx:find("no stock", 1, true) then soldOut = true end
+                if tx:match("^%s*buy%s*$") then
+                    buyBtn = d:IsA("GuiButton") and d or d:FindFirstAncestorWhichIsA("GuiButton")
+                end
+            end
+        end
+        if buyBtn or soldOut then
+            if soldOut then return nil end
+            return buyBtn
+        end
+        row = row.Parent
+    end
+end
+
+local function marketBuy()
+    local pg = LP:FindFirstChild("PlayerGui")
+    if not pg then return end
+    local done = {}
+    for _, lbl in ipairs(pg:GetDescendants()) do
+        local t = textOf(lbl)
+        local key = t and t:match("^%s*(%a+) shell%s*$")
+        if key and SHELLS[key] then
+            local btn = findRowButton(lbl)
+            if btn and not done[btn] then
+                done[btn] = true
+                pressButton(btn)
+                task.wait(0.15)
+            end
+        end
+    end
+end
+
+task.spawn(function()
+    while true do
+        task.wait(1.5)
+        if S.autobuy then pcall(marketBuy) end
+    end
+end)
+
+-- ========= Auto Click (للقتال) =========
+task.spawn(function()
+    while true do
+        task.wait(0.1)
+        if S.autoclick then
+            pcall(function()
+                VU:CaptureController()
+                VU:ClickButton1(Vector2.new(Cam.ViewportSize.X / 2, Cam.ViewportSize.Y / 2))
+            end)
+            local tool = LP.Character and LP.Character:FindFirstChildOfClass("Tool")
+            if tool then pcall(function() tool:Activate() end) end
+        end
+    end
+end)
+
+-- ========= Player ESP =========
+local phl = {}
+local function clearPESP()
+    for p, h in pairs(phl) do h:Destroy() phl[p] = nil end
+end
+task.spawn(function()
+    while true do
+        task.wait(0.4)
+        if S.pesp then
+            for _, p in ipairs(Players:GetPlayers()) do
+                if p ~= LP and p.Character then
+                    local h = phl[p]
+                    if not h or not h.Parent then
+                        h = Instance.new("Highlight")
+                        h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                        h.FillColor, h.OutlineColor = Color3.new(1, 1, 1), Color3.new(1, 1, 1)
+                        h.FillTransparency, h.OutlineTransparency = 0.6, 0
+                        h.Parent = p.Character
+                        phl[p] = h
+                    end
+                    h.Adornee = p.Character
+                end
+            end
+        else
+            clearPESP()
+        end
+    end
+end)
+Players.PlayerRemoving:Connect(function(p)
+    if phl[p] then phl[p]:Destroy() phl[p] = nil end
+end)
+
+-- ========= Movement =========
+RS.Heartbeat:Connect(function()
+    local h = hum()
+    if h and S.speed then h.WalkSpeed = SPEED_VAL end
+end)
+
+local bv, bg
+local function stopFly()
+    if bv then bv:Destroy() bv = nil end
+    if bg then bg:Destroy() bg = nil end
+    local h = hum()
+    if h then h.PlatformStand = false end
+end
+RS.RenderStepped:Connect(function()
+    local r, h = hrp(), hum()
+    if S.fly and r and h then
+        if not bv then
+            bv = Instance.new("BodyVelocity")
+            bv.MaxForce = Vector3.new(1e9, 1e9, 1e9)
+            bv.Parent = r
+            bg = Instance.new("BodyGyro")
+            bg.MaxTorque = Vector3.new(1e9, 1e9, 1e9)
+            bg.P = 9e4
+            bg.Parent = r
+        end
+        h.PlatformStand = true
+        local dir, look = h.MoveDirection, Cam.CFrame
+        local v = Vector3.zero
+        if dir.Magnitude > 0 then
+            local flat = Vector3.new(look.LookVector.X, 0, look.LookVector.Z)
+            local fwd = flat.Magnitude > 0 and dir:Dot(flat.Unit) or 0
+            v = dir + Vector3.new(0, look.LookVector.Y * fwd, 0)
+        end
+        if UIS:IsKeyDown(Enum.KeyCode.Space) then v += Vector3.new(0, 1, 0) end
+        if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then v -= Vector3.new(0, 1, 0) end
+        bv.Velocity = v * FLY_SPEED
+        bg.CFrame = look
+    elseif bv then
+        stopFly()
+    end
+end)
+
+RS.Stepped:Connect(function()
+    if S.noclip and LP.Character then
+        for _, p in ipairs(LP.Character:GetDescendants()) do
+            if p:IsA("BasePart") then p.CanCollide = false end
+        end
+    end
+end)
+UIS.JumpRequest:Connect(function()
+    if S.ijump then
+        local h = hum()
+        if h then h:ChangeState(Enum.HumanoidStateType.Jumping) end
+    end
+end)
+
+local function tp(cf)
+    local r = hrp()
+    if r and cf then r.CFrame = cf r.AssemblyLinearVelocity = Vector3.zero end
+end
+
+-- ========= Scan (يطبع في الكونسول F9) =========
+local function scan()
+    local n = 0
+    print("===== MRRI: detected fruits =====")
+    for inst in pairs(registry) do
+        n += 1
+        print(inst.ClassName, inst:GetFullName())
+    end
+    print("===== Tools on the ground =====")
+    for _, o in ipairs(workspace:GetDescendants()) do
+        if o:IsA("Tool") and not inAnyCharacter(o) then print(o:GetFullName()) end
+    end
+    print("===== ReplicatedStorage remotes =====")
+    for _, o in ipairs(game:GetService("ReplicatedStorage"):GetDescendants()) do
+        if o:IsA("RemoteEvent") or o:IsA("RemoteFunction") then print(o.ClassName, o:GetFullName()) end
+    end
+    return n
+end
+
+-- ==================================================
+-- ===================== GUI ========================
+-- ==================================================
+local gui = Instance.new("ScreenGui")
+gui.Name = "MRRIGrowFruits"
+gui.ResetOnSpawn = false
+pcall(function() gui.Parent = (gethui and gethui()) or game:GetService("CoreGui") end)
+if not gui.Parent then gui.Parent = LP:WaitForChild("PlayerGui") end
+
+local function make(class, props, parent)
+    local o = Instance.new(class)
+    for k, v in pairs(props) do o[k] = v end
+    o.Parent = parent
+    return o
+end
+local function round(o, r) return make("UICorner", {CornerRadius = UDim.new(0, r)}, o) end
+
+local frame = make("Frame", {
+    Size = UDim2.fromOffset(270, 460), Position = UDim2.new(0, 24, 0.5, -230),
+    BackgroundColor3 = Color3.new(1, 1, 1), Active = true, Visible = false,
+}, gui)
+round(frame, 14)
+local bgGrad = make("UIGradient", {Color = ColorSequence.new({
+    ColorSequenceKeypoint.new(0, Color3.fromRGB(5, 5, 5)),
+    ColorSequenceKeypoint.new(0.5, Color3.fromRGB(42, 42, 42)),
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(5, 5, 5)),
+})}, frame)
+local stroke = make("UIStroke", {Thickness = 2.5, Color = Color3.new(1, 1, 1), ApplyStrokeMode = Enum.ApplyStrokeMode.Border}, frame)
+local strokeGrad = make("UIGradient", {Color = ColorSequence.new({
+    ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)),
+    ColorSequenceKeypoint.new(0.5, Color3.new(0, 0, 0)),
+    ColorSequenceKeypoint.new(1, Color3.new(1, 1, 1)),
+})}, stroke)
+
+local title = make("TextLabel", {
+    Size = UDim2.new(1, 0, 0, 36), Position = UDim2.fromOffset(0, 6), BackgroundTransparency = 1,
+    Text = "MRRI . Grow Fruits", TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBlack, TextSize = 19,
+}, frame)
+local titleStroke = make("UIStroke", {Thickness = 1.4, Color = Color3.new(1, 1, 1)}, title)
+
+local close = make("TextButton", {
+    Size = UDim2.fromOffset(22, 22), Position = UDim2.new(1, -28, 0, 8), BackgroundTransparency = 1,
+    Text = "X", TextColor3 = Color3.fromRGB(170, 170, 170), Font = Enum.Font.GothamBold, TextSize = 14,
+}, frame)
+
+local scroll = make("ScrollingFrame", {
+    Size = UDim2.new(1, -14, 1, -64), Position = UDim2.fromOffset(7, 44), BackgroundTransparency = 1,
+    BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = Color3.new(1, 1, 1),
+    CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+}, frame)
+make("UIListLayout", {Padding = UDim.new(0, 6), HorizontalAlignment = Enum.HorizontalAlignment.Center, SortOrder = Enum.SortOrder.LayoutOrder}, scroll)
+make("UIPadding", {PaddingTop = UDim.new(0, 2), PaddingBottom = UDim.new(0, 4)}, scroll)
+
+make("TextLabel", {
+    Size = UDim2.new(1, 0, 0, 14), Position = UDim2.new(0, 0, 1, -18), BackgroundTransparency = 1,
+    Text = "RightShift = hide / show", TextColor3 = Color3.fromRGB(110, 110, 110), Font = Enum.Font.Gotham, TextSize = 10,
+}, frame)
+
+local neonStrokes = {}
+local order = 0
+local function nextOrder() order += 1 return order end
+
+local function section(text)
+    make("TextLabel", {
+        Size = UDim2.new(1, -10, 0, 18), BackgroundTransparency = 1, Text = "— " .. text .. " —",
+        TextColor3 = Color3.fromRGB(190, 190, 190), Font = Enum.Font.GothamBold, TextSize = 11, LayoutOrder = nextOrder(),
+    }, scroll)
+end
+
+local function button(text, cb)
+    local b = make("TextButton", {
+        Size = UDim2.new(1, -10, 0, 34), BackgroundColor3 = Color3.fromRGB(10, 10, 10), Text = text,
+        TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBold, TextSize = 13, AutoButtonColor = false,
+        LayoutOrder = nextOrder(),
+    }, scroll)
+    round(b, 8)
+    local s = make("UIStroke", {Thickness = 1.6, Color = Color3.fromRGB(90, 90, 90)}, b)
+    b.MouseEnter:Connect(function() TS:Create(b, TweenInfo.new(0.12), {BackgroundColor3 = Color3.fromRGB(32, 32, 32)}):Play() end)
+    b.MouseLeave:Connect(function() TS:Create(b, TweenInfo.new(0.12), {BackgroundColor3 = Color3.fromRGB(10, 10, 10)}):Play() end)
+    b.MouseButton1Click:Connect(function() cb(b, s) end)
+    return b, s
+end
+
+local function toggle(label, key, extra)
+    local function paint(b, s)
+        b.Text = label .. (S[key] and ": ON" or ": OFF")
+        if S[key] then
+            neonStrokes[s] = true
+            b.TextColor3 = Color3.new(1, 1, 1)
+        else
+            neonStrokes[s] = nil
+            s.Color = Color3.fromRGB(90, 90, 90)
+            b.TextColor3 = Color3.fromRGB(170, 170, 170)
+        end
+    end
+    local b, s = button("", function(b, s)
+        S[key] = not S[key]
+        paint(b, s)
+        if extra then extra(S[key]) end
+    end)
+    paint(b, s)
+end
+
+local function textbox(placeholder)
+    local box = make("TextBox", {
+        Size = UDim2.new(1, -10, 0, 32), BackgroundColor3 = Color3.fromRGB(10, 10, 10), TextColor3 = Color3.new(1, 1, 1),
+        PlaceholderText = placeholder, PlaceholderColor3 = Color3.fromRGB(140, 140, 140), Text = "",
+        ClearTextOnFocus = false, Font = Enum.Font.GothamBold, TextSize = 13, LayoutOrder = nextOrder(),
+    }, scroll)
+    round(box, 8)
+    make("UIStroke", {Thickness = 1.6, Color = Color3.fromRGB(90, 90, 90)}, box)
+    return box
+end
+
+local function flash(b, msg)
+    local old = b.Text
+    b.Text = msg
+    task.wait(0.9)
+    b.Text = old
+end
+
+local function destroyAll()
+    for k, v in pairs(S) do if type(v) == "boolean" then S[k] = false end end
+    stopFly() clearAllEsp() clearPESP()
+    gui:Destroy()
+end
+
+section("Fruits")
+toggle("Fruit ESP", "fesp")
+toggle("Auto Collect Fruits", "collect")
+button("TP To Nearest Fruit", function(b)
+    local inst = nearestFruit(false)
+    local part = inst and getPart(inst)
+    if not part then return flash(b, "No fruit found") end
+    tp(part.CFrame * CFrame.new(0, 3, 0))
+    flash(b, prettyName(inst))
+end)
+button("Min Rarity: Common", function(b)
+    S.minRarity = S.minRarity % #RARITIES + 1
+    b.Text = "Min Rarity: " .. RARITIES[S.minRarity]
+end)
+local kwBox = textbox("أضف كلمة للكشف (مثال: bomb)")
+button("Add Keyword + Rescan", function(b)
+    local k = kwBox.Text:lower():gsub("%s+", "")
+    if k == "" then return flash(b, "اكتب كلمة") end
+    table.insert(KEYWORDS, k)
+    kwBox.Text = ""
+    task.spawn(rescan)
+    flash(b, "Added: " .. k)
+end)
+button("Rescan Fruits", function(b)
+    task.spawn(rescan)
+    flash(b, "Scanning...")
+end)
+
+section("Auto")
+toggle("Auto Interact", "interact")
+toggle("Auto Buy Shells (Market)", "autobuy")
+toggle("Auto Click (Fight)", "autoclick")
+
+section("Movement")
+toggle("Speed", "speed", function(on)
+    if not on then local h = hum() if h then h.WalkSpeed = 16 end end
+end)
+toggle("Fly", "fly")
+toggle("Noclip", "noclip")
+toggle("Infinite Jump", "ijump")
+
+section("Visual")
+toggle("Player ESP", "pesp")
+
+section("Teleport")
+button("Save Position", function(b)
+    local r = hrp()
+    if not r then return flash(b, "No character!") end
+    saved = r.CFrame
+    flash(b, "Saved!")
+end)
+button("Teleport To Saved", function(b)
+    if not saved then return flash(b, "Save first!") end
+    tp(saved)
+    flash(b, "Done!")
+end)
+local pBox = textbox("اكتب اسم اللاعب...")
+button("TP To Player", function(b)
+    local t = findPlayer(pBox.Text)
+    local tr = t and hrp(t)
+    if not tr then return flash(b, "ما لقيته!") end
+    pBox.Text = t.Name
+    tp(tr.CFrame + Vector3.new(0, 3, 0))
+end)
+
+section("Tools")
+button("Scan (print to F9 console)", function(b)
+    flash(b, scan() .. " fruits")
+end)
+button("Rejoin Server", function()
+    game:GetService("TeleportService"):Teleport(game.PlaceId, LP)
+end)
+toggle("Anti-AFK", "afk")
+button("Close", destroyAll)
+
+close.MouseButton1Click:Connect(destroyAll)
+UIS.InputBegan:Connect(function(i, gp)
+    if not gp and i.KeyCode == Enum.KeyCode.RightShift then frame.Visible = not frame.Visible end
+end)
+
+-- سحب
+do
+    local dragging, start, startPos
+    frame.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            if i.Position.Y - frame.AbsolutePosition.Y < 40 then
+                dragging, start, startPos = true, i.Position, frame.Position
+            end
+        end
+    end)
+    UIS.InputChanged:Connect(function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            local d = i.Position - start
+            frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+        end
+    end)
+    UIS.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end
+    end)
+end
+
+-- أنيميشن نيون أبيض/أسود
+local t = 0
+RS.RenderStepped:Connect(function(dt)
+    if not gui.Parent then return end
+    t += dt
+    bgGrad.Rotation = (t * 40) % 360
+    strokeGrad.Rotation = (t * 120) % 360
+    local pulse = 0.65 + 0.35 * math.sin(t * 3)
+    local c = Color3.new(pulse, pulse, pulse)
+    titleStroke.Color = c
+    for s in pairs(neonStrokes) do
+        if s.Parent then s.Color = c end
+    end
+end)
+
+-- ========= شاشة التحميل =========
+local load = make("Frame", {
+    Size = UDim2.fromOffset(330, 150), Position = UDim2.new(0.5, -165, 0.5, -75), BackgroundColor3 = Color3.fromRGB(8, 8, 8),
+}, gui)
+round(load, 14)
+local ls = make("UIStroke", {Thickness = 2.5, Color = Color3.new(1, 1, 1)}, load)
+neonStrokes[ls] = true
+make("TextLabel", {
+    Size = UDim2.new(1, 0, 0, 40), Position = UDim2.fromOffset(0, 16), BackgroundTransparency = 1,
+    Text = "MRRI . Grow Fruits", TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBlack, TextSize = 24,
+}, load)
+local barBg = make("Frame", {Size = UDim2.new(1, -50, 0, 8), Position = UDim2.fromOffset(25, 84), BackgroundColor3 = Color3.fromRGB(30, 30, 30)}, load)
+round(barBg, 4)
+local barFill = make("Frame", {Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = Color3.new(1, 1, 1)}, barBg)
+round(barFill, 4)
+local status = make("TextLabel", {
+    Size = UDim2.new(1, 0, 0, 20), Position = UDim2.fromOffset(0, 104), BackgroundTransparency = 1,
+    Text = "starting...", TextColor3 = Color3.fromRGB(170, 170, 170), Font = Enum.Font.Gotham, TextSize = 12,
+}, load)
+
+task.spawn(function()
+    for _, st in ipairs({{"loading modules...", 0.3}, {"scanning fruits...", 0.6}, {"building gui...", 0.9}, {"done.", 1}}) do
+        status.Text = st[1]
+        TS:Create(barFill, TweenInfo.new(0.5, Enum.EasingStyle.Quad), {Size = UDim2.new(st[2], 0, 1, 0)}):Play()
+        task.wait(0.6)
+    end
+    task.wait(0.2)
+    neonStrokes[ls] = nil
+    load:Destroy()
+    frame.Visible = true
+end)
